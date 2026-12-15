@@ -59,8 +59,11 @@ async function startBot() {
       pairingRequested = true;
       try {
         const code = await sock.requestPairingCode(PAIRING_NUMBER);
-        console.log("\\n🔗 كود ربط واتساب: " + code + "\\n");
-        console.log("افتح واتساب > الأجهزة المرتبطة > ربط جهاز > الربط باستخدام رقم الهاتف، ثم أدخل الكود.");
+        console.log("\\n");
+        console.log("========== WHATSAPP PAIRING CODE ==========");
+        console.log(code);
+        console.log("===========================================");
+        console.log("انسخ السطر اللي فيه الكود فقط، ثم أدخله في واتساب.");
       } catch (error) {
         pairingRequested = false;
         console.error("تعذر إنشاء كود الربط:", error);
