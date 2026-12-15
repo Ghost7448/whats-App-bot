@@ -2,6 +2,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   downloadMediaMessage,
   normalizeMessageContent,
   getContentType,
@@ -25,7 +26,7 @@ const COMMAND = (process.env.COMMAND || ".ستيكر").trim();
 const MAX_VIDEO_MB = Number(process.env.MAX_VIDEO_MB || 20);
 const STICKER_PACK = process.env.STICKER_PACK || "Sound Stickers";
 const STICKER_PUBLISHER = process.env.STICKER_PUBLISHER || "Kareem";
-const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || "").replace(/\\D/g, "");
+const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || "").replace(/\D/g, "");
 let pairingRequested = false;
 
 await fs.mkdir(AUTH_DIR, { recursive: true });
@@ -33,73 +34,115 @@ installSoundStickerCodec(proto);
 
 let isStarting = false;
 
+async function resolveWhatsAppVersion() {
+  try {
+    const live = await fetchLatestWaWebVersion({
+      signal: AbortSignal.timeout(8000)
+    });
+
+    if (live?.version?.length === 3 && live.isLatest !== false) {
+      console.log(`🌐 WhatsApp Web version: ${live.version.join(".")} (live)`);
+      return live.version;
+    }
+
+    console.warn("⚠️ Live WhatsApp version lookup returned a fallback version.");
+  } catch (error) {
+    console.warn("⚠️ Live WhatsApp version lookup failed:", error?.message || error);
+  }
+
+  const fallback = await fetchLatestBaileysVersion();
+  console.log(`🌐 WhatsApp Web version: ${fallback.version.join(".")} (Baileys fallback)`);
+  return fallback.version;
+}
+
 async function startBot() {
   if (isStarting) return;
   isStarting = true;
 
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion();
+  console.log("🚀 Starting WhatsApp Sound Sticker Bot...");
+  console.log(`📁 Auth directory: ${AUTH_DIR}`);
+  console.log(`🔑 Pairing number configured: ${PAIRING_NUMBER ? "yes" : "no"}`);
 
-  const sock = makeWASocket({
-    version,
-    auth: state,
-    printQRInTerminal: false,
-    logger,
-    browser: ["Sound Sticker Bot", "Chrome", "1.0.0"],
-    markOnlineOnConnect: false,
-    syncFullHistory: false
-  });
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const version = await resolveWhatsAppVersion();
 
-  sock.ev.on("creds.update", saveCreds);
+    const sock = makeWASocket({
+      version,
+      auth: state,
+      printQRInTerminal: false,
+      logger,
+      browser: ["Sound Sticker Bot", "Chrome", "1.0.1"],
+      markOnlineOnConnect: false,
+      syncFullHistory: false
+    });
 
-  sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect, qr } = update;
+    sock.ev.on("creds.update", saveCreds);
 
-    if (qr && !state.creds.registered && PAIRING_NUMBER && !pairingRequested) {
-      pairingRequested = true;
-      try {
-        const code = await sock.requestPairingCode(PAIRING_NUMBER);
-        console.log("\\n");
-        console.log("========== WHATSAPP PAIRING CODE ==========");
-        console.log(code);
-        console.log("===========================================");
-        console.log("انسخ السطر اللي فيه الكود فقط، ثم أدخله في واتساب.");
-      } catch (error) {
+    sock.ev.on("connection.update", async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+
+      if (connection) console.log(`🔌 WhatsApp connection: ${connection}`);
+
+      if ((connection === "connecting" || qr) && !state.creds.registered && PAIRING_NUMBER && !pairingRequested) {
+        pairingRequested = true;
+        try {
+          console.log("🔐 Requesting WhatsApp pairing code...");
+          const code = await sock.requestPairingCode(PAIRING_NUMBER);
+          console.log("");
+          console.log("========== WHATSAPP PAIRING CODE ==========");
+          console.log(`              ${code}`);
+          console.log("===========================================");
+          console.log("📱 Enter the code in WhatsApp > Linked Devices > Link a Device > Link with phone number instead.");
+        } catch (error) {
+          pairingRequested = false;
+          console.error("❌ Pairing code request failed:", error?.output?.payload || error?.message || error);
+        }
+      } else if (qr && !PAIRING_NUMBER) {
+        console.log("📱 Pair this device by scanning the QR code below:");
+        qrcode.generate(qr, { small: true });
+      }
+
+      if (connection === "open") {
+        isStarting = false;
         pairingRequested = false;
-        console.error("تعذر إنشاء كود الربط:", error);
+        console.log("✅ WhatsApp connected successfully.");
       }
-    } else if (qr && !PAIRING_NUMBER) {
-      console.log("\\nافتح واتساب > الأجهزة المرتبطة > ربط جهاز، وامسح QR التالي:\\n");
-      qrcode.generate(qr, { small: true });
-    }
 
-    if (connection === "open") {
-      isStarting = false;
-      console.log("✅ Sound Sticker Bot connected.");
-    }
+      if (connection === "close") {
+        isStarting = false;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const errorMessage = lastDisconnect?.error?.message || "Unknown connection error";
+        console.error(`❌ WhatsApp connection closed. Status: ${statusCode ?? "unknown"}; Reason: ${errorMessage}`);
 
-    if (connection === "close") {
-      isStarting = false;
-      const statusCode = lastDisconnect?.error?.output?.statusCode;
-      if (statusCode === DisconnectReason.loggedOut) {
-        console.error("❌ تم تسجيل خروج الجهاز. امسح جلسة الربط من Railway ثم أعد النشر.");
-        return;
+        if (statusCode === DisconnectReason.loggedOut) {
+          console.error("❌ Device logged out. Clear the temporary auth folder and pair again.");
+          return;
+        }
+
+        console.log("♻️ Reconnecting in 5 seconds...");
+        setTimeout(() => startBot().catch((error) => {
+          isStarting = false;
+          console.error("❌ Reconnect failed:", error);
+        }), 5000);
       }
-      console.log("Connection closed. Reconnecting...");
-      setTimeout(() => startBot().catch(console.error), 5000);
-    }
-  });
+    });
 
-  sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
-    for (const msg of messages) {
-      try {
-        await handleMessage(sock, msg);
-      } catch (error) {
-        console.error("Message handler error:", error);
+    sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      if (type !== "notify") return;
+      for (const msg of messages) {
+        try {
+          await handleMessage(sock, msg);
+        } catch (error) {
+          console.error("Message handler error:", error);
+        }
       }
-    }
-  });
+    });
+  } catch (error) {
+    isStarting = false;
+    console.error("❌ Bot startup failed:", error?.stack || error);
+    setTimeout(() => startBot().catch(console.error), 10000);
+  }
 }
 
 function unwrapMessage(message) {
@@ -191,18 +234,15 @@ async function handleMessage(sock, msg) {
       emojis: ["🔊"]
     });
 
-    console.log(`Sound sticker sent in ${msg.key.remoteJid}`);
+    console.log(`✅ Sound sticker sent in ${msg.key.remoteJid}`);
   } catch (error) {
     console.error("Sticker conversion failed:", error);
     await sock.sendMessage(msg.key.remoteJid, {
-      text: `❌ مقدرتش أحوّل الفيديو لستيكر صوتي.\\n${error.message || "حصل خطأ غير معروف."}`
+      text: `❌ مقدرتش أحوّل الفيديو لستيكر صوتي.\n${error.message || "حصل خطأ غير معروف."}`
     }, { quoted: msg });
   } finally {
     await fs.rm(workDir, { recursive: true, force: true });
   }
 }
 
-startBot().catch((error) => {
-  console.error("Fatal startup error:", error);
-  process.exit(1);
-});
+startBot();
