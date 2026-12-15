@@ -25,6 +25,8 @@ const COMMAND = (process.env.COMMAND || ".ستيكر").trim();
 const MAX_VIDEO_MB = Number(process.env.MAX_VIDEO_MB || 20);
 const STICKER_PACK = process.env.STICKER_PACK || "Sound Stickers";
 const STICKER_PUBLISHER = process.env.STICKER_PUBLISHER || "Kareem";
+const PAIRING_NUMBER = (process.env.PAIRING_NUMBER || "").replace(/\\D/g, "");
+let pairingRequested = false;
 
 await fs.mkdir(AUTH_DIR, { recursive: true });
 installSoundStickerCodec(proto);
@@ -53,7 +55,17 @@ async function startBot() {
   sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
-    if (qr) {
+    if (qr && !state.creds.registered && PAIRING_NUMBER && !pairingRequested) {
+      pairingRequested = true;
+      try {
+        const code = await sock.requestPairingCode(PAIRING_NUMBER);
+        console.log("\\n🔗 كود ربط واتساب: " + code + "\\n");
+        console.log("افتح واتساب > الأجهزة المرتبطة > ربط جهاز > الربط باستخدام رقم الهاتف، ثم أدخل الكود.");
+      } catch (error) {
+        pairingRequested = false;
+        console.error("تعذر إنشاء كود الربط:", error);
+      }
+    } else if (qr && !PAIRING_NUMBER) {
       console.log("\\nافتح واتساب > الأجهزة المرتبطة > ربط جهاز، وامسح QR التالي:\\n");
       qrcode.generate(qr, { small: true });
     }
